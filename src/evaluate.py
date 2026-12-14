@@ -180,3 +180,38 @@ for name, make in CLASSICAL.items():
                            f1=v["f1-score"], support=v["support"]))
     print(f"fine-grained {name}: macro-F1 {f1_score(dev['hate'], pred, average='macro'):.4f}")
 pd.DataFrame(fg).round(3).to_csv(OUT / "fine_grained_hate.csv", index=False)
+
+# ---------------------------------------------------------------- 8. model comparison chart
+# One panel per task; bars = models, grouped by metric; mean over runs, error bar = std when > 1 run.
+MODEL_ORDER = [("svm", "TF-IDF + SVM", "#257de0"), ("logreg", "TF-IDF + reg. logistique", "#f47230"),
+               ("arabert", "AraBERT", "#00b894")]
+METRICS = [("macro_f1", "macro-F1"), ("pos_precision", "Précision (+)"), ("pos_recall", "Rappel (+)"),
+           ("pos_f1", "F1 (+)")]
+fig, axes = plt.subplots(1, 2, figsize=(11, 4.2), sharey=True)
+for ax, (task, title) in zip(axes, [("off", "Offensant"), ("hs", "Discours de haine")]):
+    w = 0.26
+    for k, (m, label, color) in enumerate(MODEL_ORDER):
+        g = by_run[(by_run.task == task) & (by_run.model == m)]
+        if g.empty:
+            continue
+        means = [g[c].mean() for c, _ in METRICS]
+        stds = [g[c].std() if len(g) > 1 else 0 for c, _ in METRICS]
+        xs = np.arange(len(METRICS)) + (k - 1) * w
+        ax.bar(xs, means, w - 0.02, color=color, label=label + (f" ({len(g)} exécutions)" if len(g) > 1 else ""),
+               yerr=[s if s else None for s in stds] if any(stds) else None, capsize=2, ecolor="#555")
+        for x, v, sd in zip(xs, means, stds):
+            ax.text(x, v + (sd or 0) + 0.012, f"{v:.2f}", ha="center", va="bottom", fontsize=7, color="#222")
+    ax.set_xticks(np.arange(len(METRICS)), [n for _, n in METRICS])
+    ax.set_title(title, fontsize=11)
+    ax.set_ylim(0, 1)
+    ax.grid(axis="y", color="#e5e5e5")
+    ax.set_axisbelow(True)
+    for s in ("top", "right"):
+        ax.spines[s].set_visible(False)
+axes[0].set_ylabel("score sur le jeu de validation")
+h, l = axes[0].get_legend_handles_labels()
+fig.legend(h, l, loc="lower center", ncol=3, fontsize=9, frameon=False)
+fig.tight_layout(rect=(0, 0.07, 1, 1))
+fig.savefig(FIG / "comparison_models.png", dpi=150)
+plt.close(fig)
+print("saved", FIG / "comparison_models.png")

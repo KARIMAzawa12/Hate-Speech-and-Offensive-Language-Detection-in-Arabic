@@ -12,6 +12,7 @@ Si AraBERT n'est pas disponible, la plateforme fonctionne avec la baseline seule
 import html
 import os
 import re
+import time
 from pathlib import Path
 
 import gradio as gr
@@ -20,7 +21,7 @@ import numpy as np
 import pandas as pd
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import f1_score
+from sklearn.metrics import accuracy_score, f1_score, precision_recall_fscore_support
 from sklearn.pipeline import make_pipeline
 
 from preprocess import clean_text
@@ -85,10 +86,13 @@ def load_arabert():
             enc = tok(texts[i:i + 64], truncation=True, max_length=96, padding=True, return_tensors="pt").to(device)
             out.append(torch.softmax(mod(**enc).logits.float(), dim=-1)[:, 1].cpu().numpy())
         return np.concatenate(out) if out else np.array([])
-    print(f"[startup] AraBERT chargé sur {device}")
+    global DEVICE
+    DEVICE = torch.cuda.get_device_name(0) if device == "cuda" else "processeur (CPU)"
+    print(f"[startup] AraBERT chargé sur {DEVICE}")
     return _proba
 
 
+DEVICE = "processeur (CPU)"
 MODELS_LOADED = {}
 _ar = load_arabert()
 if _ar is not None:
@@ -100,13 +104,18 @@ NAMES = {"AraBERT": "AraBERT affiné", "TF-IDF": "TF-IDF + régression logistiqu
 # real dev-set scores of the models running in this platform (threshold 0.5)
 LIVE = []
 for name, proba in MODELS_LOADED.items():
-    row = {"Modèle": NAMES[name]}
     for task, label in (("off", "Offensant"), ("hs", "Haine")):
+        t0 = time.perf_counter()
         pred = (proba(task, dev["clean"]) >= THRESHOLD).astype(int)
-        row[f"macro-F1 {label}"] = round(f1_score(dev[task], pred, average="macro"), 3)
-    LIVE.append(row)
-    print(f"[startup] {name}: {row}")
-LIVE = pd.DataFrame(LIVE)
+        ms = (time.perf_counter() - t0) * 1000 / len(dev)
+        p, r, f, _ = precision_recall_fscore_support(dev[task], pred, average="binary", zero_division=0)
+        LIVE.append({"Tâche": label, "Modèle": NAMES[name],
+                     "macro-F1": round(f1_score(dev[task], pred, average="macro"), 3),
+                     "Exactitude": round(accuracy_score(dev[task], pred), 3),
+                     "Précision (+)": round(p, 3), "Rappel (+)": round(r, 3), "F1 (+)": round(f, 3),
+                     "ms / tweet": round(ms, 2)})
+        print(f"[startup] {name} {task}: {LIVE[-1]}")
+LIVE = pd.DataFrame(LIVE).sort_values(["Tâche", "macro-F1"], ascending=[False, False])
 
 
 # =============================================================== prediction
@@ -228,10 +237,11 @@ def results_table():
 
 def figures():
     out = []
-    for m, label in (("svm", "TF-IDF + SVM"), ("logreg", "TF-IDF + régression logistique"), ("arabert", "AraBERT")):
-        f = RESULTS / "figures" / f"cm_{m}_hs.png"
-        if f.exists():
-            out.append((str(f), f"Haine : {label}"))
+    for task, tl in (("off", "Offensant"), ("hs", "Haine")):
+        for m, label in (("svm", "TF-IDF + SVM"), ("logreg", "TF-IDF + rég. logistique"), ("arabert", "AraBERT")):
+            f = RESULTS / "figures" / f"cm_{m}_{task}.png"
+            if f.exists():
+                out.append((str(f), f"{tl} : {label}"))
     return out
 
 
@@ -333,16 +343,25 @@ with gr.Blocks(title="Détection de la haine en arabe") as demo:
         box.submit(analyze, [box, thr], [out, why, note])
         thr.release(analyze, [box, thr], [out, why, note])
 
-    with gr.Tab("2 · Évaluation"):
-        gr.Markdown("### Comparaison des deux approches sur le jeu de validation (1 270 tweets)\n"
-                    "Métrique principale : **macro-F1**. (+) = classe offensant ou haine.")
+    with gr.Tab("2 · Comparaison des modèles"):
+        gr.Markdown("### Les trois modèles sur le jeu de validation (1 270 tweets)\n"
+                    "**macro-F1** = moyenne du F1 des deux classes : la métrique principale, car les classes sont "
+                    "déséquilibrées. **(+)** = classe offensant ou haine. **Précision** : parmi les messages signalés, "
+                    "combien le sont à raison. **Rappel** : parmi les vrais messages offensants ou haineux, combien "
+                    "sont trouvés. Barres d'erreur = écart-type entre exécutions d'AraBERT.")
+        comp = RESULTS / "figures" / "comparison_models.png"
+        if comp.exists():
+            gr.Image(str(comp), show_label=False, interactive=False)
+        gr.Markdown("#### Tableau détaillé (moyenne sur les exécutions)")
         gr.Dataframe(results_table(), interactive=False)
-        gr.Markdown("### Modèles qui tournent dans cette plateforme (seuil 0,5)")
+        gr.Markdown(f"#### Mesuré en direct par cette plateforme (seuil 0,5, AraBERT sur **{DEVICE}**)\n"
+                    "Exactitude donnée pour information : elle est trompeuse ici, car dire toujours « normal » "
+                    "donnerait déjà 91 % pour la haine.")
         gr.Dataframe(LIVE, interactive=False)
         figs = figures()
         if figs:
-            gr.Markdown("### Matrices de confusion, tâche « haine »")
-            gr.Gallery(figs, columns=len(figs), height=320, allow_preview=True)
+            gr.Markdown("#### Matrices de confusion (lignes = étiquette humaine, colonnes = prédiction)")
+            gr.Gallery(figs, columns=3, height=520, allow_preview=True)
 
     with gr.Tab("3 · Erreurs et biais"):
         gr.Markdown("### Test de biais en direct\nUne phrase **neutre** où seul le groupe change. "

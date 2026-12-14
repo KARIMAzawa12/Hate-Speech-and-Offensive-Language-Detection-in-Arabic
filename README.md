@@ -69,21 +69,23 @@ texte brut ──► nettoyage ──► représentation ──► modèle ─�
 |---|---|---|---|---|---|
 | Offensant | TF-IDF + LinearSVC | 0,756 | 0,656 | 0,686 | 0,671 |
 | Offensant | TF-IDF + régression logistique (démo) | 0,747 | 0,630 | 0,703 | 0,664 |
-| Offensant | **AraBERT** (1 exécution) | **0,829** | **0,751** | **0,790** | **0,770** |
+| Offensant | **AraBERT** (moyenne de 2 exécutions) | **0,830** | **0,742** | **0,806** | **0,772** |
 | Haine | TF-IDF + LinearSVC | 0,750 | 0,516 | 0,578 | 0,545 |
 | Haine | TF-IDF + régression logistique (démo) | 0,738 | 0,417 | 0,762 | 0,539 |
-| Haine | **AraBERT** (1 exécution) | **0,841** | **0,672** | **0,752** | **0,710** |
+| Haine | **AraBERT** (moyenne de 2 exécutions) | **0,829** ± 0,016 | **0,621** | **0,789** | **0,692** |
 
 
 Tableaux complets : `results/results_by_run.csv` (une ligne par exécution),
 `results/results_summary.csv` (moyenne ± écart-type sur les seeds), matrices de confusion dans
-`results/figures/`.
+`results/figures/`. Graphique de comparaison : `results/figures/comparison_models.png`.
+
+![Comparaison des modèles](results/figures/comparison_models.png)
 
 **Lecture.** AraBERT gagne environ **+7 points** de macro-F1 sur la détection du langage offensant et
 **+9 points** sur la haine par rapport à la baseline TF-IDF. Le gain vient surtout de la classe minoritaire
-(F1 haine : 0,55 → 0,71). Le résultat AraBERT provient d'une seule exécution : relancer
-`notebooks/02_colab_pipeline.ipynb` avec 3 seeds pour obtenir moyenne et écart-type ; si l'écart entre deux
-modèles est inférieur à l'écart-type, on ne peut pas dire que l'un est meilleur.
+(F1 haine : 0,55 → 0,69). AraBERT a été entraîné deux fois (deux seeds) : macro-F1 haine 0,841 et 0,818,
+offensant 0,829 et 0,830. L'écart entre exécutions (±0,016) est bien plus petit que l'écart avec la baseline
+(+8 à +9 points) : la supériorité d'AraBERT est solide.
 
 ## 4. Analyse des erreurs et des biais
 
@@ -92,8 +94,8 @@ modèles est inférieur à l'écart-type, on ne peut pas dire que l'un est meill
 - **Biais du mot de groupe « البنات » (les filles)** : 59,5 % des tweets d'entraînement qui le contiennent
   sont étiquetés haine. Sur le jeu de validation, la baseline déclenche **10 fausses alarmes sur 17**
   tweets non haineux contenant ce mot, contre ~4 % pour les autres tweets. Le modèle apprend le mot, pas
-  le sens. Taux de fausses alarmes sur ces 17 tweets : **94 %** (régression logistique), **59 %** (SVM), **29 %** (AraBERT) : `results/group_word_test.csv` ; test interactif dans l'onglet
-  « Test de biais » de l'application.
+  le sens. Taux de fausses alarmes sur ces 17 tweets : **94 %** (régression logistique), **59 %** (SVM), **29 % et 65 %** selon l'exécution d'AraBERT (moyenne 47 %) : le biais diminue mais reste instable, `results/group_word_test.csv` ; test interactif dans l'onglet
+  « Erreurs et biais » de la plateforme.
 - **Faux négatifs** : insultes implicites, ironie, mots rares ou mal orthographiés.
   Listes complètes : `results/errors_off_*.csv` et `results/errors_hs_*.csv`.
 - **Cas difficiles réels** : un tweet de dégoût sans insulte classé offensant, une insulte implicite
@@ -108,17 +110,19 @@ python src/app.py           # ouvre http://127.0.0.1:7860
 ```
 
 Onglets :
-1. **Analyser** : verdict avec probabilités, seuil réglable, explication mot par mot (on retire chaque
-   mot et on mesure l'effet), chargement de vrais tweets du jeu de validation avec leur étiquette humaine.
-2. **Analyse en lot** : un texte par ligne.
-3. **Test de biais** : score « haine » d'une phrase neutre en changeant le groupe mentionné.
-4. **Résultats** : scores du modèle utilisé par la démo et comparaison de tous les modèles.
-5. **À propos et éthique**.
+1. **Modération** : AraBERT (modèle principal) et TF-IDF côte à côte, probabilités, explication mot
+   par mot (on retire chaque mot et on mesure l'effet), vrais tweets du jeu de validation avec leur étiquette humaine.
+2. **Comparaison des modèles** : graphique et tableau des métriques (macro-F1, précision, rappel, F1),
+   métriques recalculées en direct (avec temps par tweet) et matrices de confusion.
+3. **Erreurs et biais** : test de biais en direct, biais « البنات » mesuré, faux positifs et faux négatifs.
+4. **À propos et éthique**.
 
-**Utiliser AraBERT dans la démo.** Exécuter `notebooks/02_colab_pipeline.ipynb` sur Colab (GPU T4),
-décompresser `models.zip` dans `models/` (dossiers `models/arabert_off` et `models/arabert_hs`) et installer
-`torch` et `transformers`. L'application charge alors AraBERT automatiquement ; sinon elle utilise la
-baseline (forcer avec `DEMO_BACKEND=logreg`). Les modèles (~500 Mo chacun) ne sont pas versionnés sur GitHub.
+**Utiliser AraBERT dans la démo.** Exécuter `notebooks/03_train_arabert_colab.ipynb` sur Colab (GPU T4,
+environ 20 minutes), décompresser `arabert_models.zip` dans le dossier du projet (dossiers `models/arabert_off`
+et `models/arabert_hs`) et installer `torch` et `transformers` (version CUDA pour utiliser une carte NVIDIA).
+Avec un GPU NVIDIA, `python src/train_arabert.py` entraîne aussi directement en local. L'application charge
+AraBERT automatiquement (sur GPU si disponible) ; sinon elle utilise la baseline seule (forcer avec
+`DEMO_BACKEND=tfidf`). Les modèles (~270 Mo chacun) ne sont pas versionnés sur GitHub.
 
 ## 6. Structure du dépôt
 
@@ -126,10 +130,12 @@ baseline (forcer avec `DEMO_BACKEND=logreg`). Les modèles (~500 Mo chacun) ne s
 data/raw/                 OSACT 2022 (train, dev, test sans étiquettes)
 data/processed/           textes nettoyés + étiquettes binaires (off, hs)
 notebooks/01_explore.ipynb        exploration, prétraitement, baseline, analyse d'erreurs et de biais
+notebooks/03_train_arabert_colab.ipynb  entraînement d'AraBERT sur Colab en un clic
 notebooks/02_colab_pipeline.ipynb baselines + AraBERT + MARBERT (3 seeds), test de biais, export des modèles
 src/preprocess.py         fonction de nettoyage partagée
 src/evaluate.py           évaluation complète, figures, erreurs, biais, sauvegarde des modèles
-src/app.py                application Gradio (FR / EN : variable LANG)
+src/app.py                plateforme Gradio (AraBERT + TF-IDF côte à côte)
+src/train_arabert.py      entraînement d'AraBERT (offensant + haine) → models/
 results/                  prédictions, tableaux et figures
 ```
 
