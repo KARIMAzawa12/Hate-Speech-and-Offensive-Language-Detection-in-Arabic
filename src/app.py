@@ -1,14 +1,18 @@
 """
-Demo: Arabic offensive / hate speech detector (baseline model).
+Demo: Arabic offensive / hate speech detector.
 Run from the project root:   python src/app.py
-Needs: pip install gradio scikit-learn pandas
+Needs: pip install -r requirements.txt
+Uses fine-tuned AraBERT if models/arabert_off and models/arabert_hs exist, else the TF-IDF baseline.
 Change LANG to "en" for an English interface.
 """
 import html
+import os
 import re
 from pathlib import Path
 
 import gradio as gr
+import joblib
+import numpy as np
 import pandas as pd
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
@@ -20,8 +24,9 @@ LANG = "fr"   # "fr" or "en"
 TXT = {
     "fr": dict(
         title="Détecteur de langage offensant et de discours de haine en arabe",
-        sub="Modèle : TF-IDF (n-grammes de caractères) + régression logistique (baseline). "
-            "Entraîné sur les tweets OSACT 2022 (surtout dialectes du Golfe et d'Égypte).",
+        sub="Modèle : {model}. "
+            "Entraîné sur les tweets OSACT 2022 (majoritairement saoudiens, dialecte du Golfe).",
+        app_md="### Modèle utilisé par cette démo\n**{model}** — scores sur le jeu de validation (seuil 0,5) :",
         tab1="Analyser", tab2="Analyse en lot", tab3="Test de biais", tab4="Résultats", tab5="À propos et éthique",
         inp="Texte arabe", ph="اكتب جملة هنا...", btn="Analyser",
         thr="Seuil de détection (plus bas = plus sensible, plus de fausses alarmes)",
@@ -46,7 +51,7 @@ TXT = {
               "- **Tâches** : offensant / non offensant ; haine / non haine (la haine est un sous-ensemble de l'offensant).\n"
               "- **Métrique** : macro-F1 (l'exactitude est trompeuse : seulement ~11 % de tweets haineux).\n\n"
               "### Éthique et limites\n"
-              "- Les prédictions peuvent être fausses, surtout sur les dialectes absents de l'entraînement (ex. darija), "
+              "- Les prédictions peuvent être fausses, surtout sur les dialectes absents de l'entraînement (ex. maghrébins, levantins), "
               "l'ironie, et les tweets qui mentionnent des groupes de personnes.\n"
               "- Un modèle qui associe un mot de groupe à la haine peut faire taire des conversations normales.\n"
               "- Les étiquettes viennent d'annotateurs humains, donc subjectives.\n"
@@ -56,8 +61,9 @@ TXT = {
     ),
     "en": dict(
         title="Arabic Offensive & Hate Speech Detector",
-        sub="Model: character n-gram TF-IDF + logistic regression (baseline). "
-            "Trained on OSACT 2022 tweets (mostly Gulf and Egyptian Arabic).",
+        sub="Model: {model}. "
+            "Trained on OSACT 2022 tweets (mostly Saudi, Gulf Arabic).",
+        app_md="### Model used by this demo\n**{model}** — dev-set scores (threshold 0.5):",
         tab1="Analyze", tab2="Batch", tab3="Bias test", tab4="Results", tab5="About & ethics",
         inp="Arabic text", ph="اكتب جملة هنا...", btn="Analyze",
         thr="Detection threshold (lower = more sensitive, more false alarms)",
@@ -82,7 +88,7 @@ TXT = {
               "- **Tasks**: offensive / not; hate / not (hate is a subset of offensive).\n"
               "- **Metric**: macro-F1 (accuracy is misleading: only ~11% of tweets are hateful).\n\n"
               "### Ethics and limits\n"
-              "- Predictions can be wrong, especially on dialects absent from training (e.g. Darija), sarcasm, "
+              "- Predictions can be wrong, especially on dialects absent from training (e.g. Maghrebi, Levantine), sarcasm, "
               "and tweets that mention groups of people.\n"
               "- A model that links group words to hate may silence normal conversations.\n"
               "- Labels come from human annotators, so they are subjective.\n"
@@ -96,30 +102,21 @@ T = TXT[LANG]
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data" / "processed"
 RESULTS = ROOT / "results" / "results_by_run.csv"
+MODELS = ROOT / "models"
 
-# ---- same cleaning as the notebook (must stay identical to training) ----
-DIACRITICS = re.compile(r"[\u064B-\u0652\u0640]")
-REPEAT = re.compile(r"(.)\1{2,}")
+# same cleaning as training (single shared function, see src/preprocess.py)
+from preprocess import clean_text
 
-def clean_text(text):
-    text = str(text)
-    text = text.replace("<LF>", " ")
-    text = re.sub(r"\bRT\b", " ", text)
-    text = re.sub(r"@USER", " ", text)
-    text = re.sub(r"\bURL\b", " ", text)
-    text = text.replace("#", " ").replace("_", " ")
-    text = DIACRITICS.sub("", text)
-    text = re.sub("[إأآا]", "ا", text)
-    text = re.sub("ى", "ي", text)
-    text = REPEAT.sub(r"\1\1", text)
-    return re.sub(r"\s+", " ", text).strip()
-
-# ---- train the baseline once at startup (a few seconds) ----
 train = pd.read_csv(DATA / "train_clean.csv")
 dev = pd.read_csv(DATA / "dev_clean.csv")
 train["clean"] = train["clean"].fillna("").astype(str)
 dev["clean"] = dev["clean"].fillna("").astype(str)
 
+# ---- model backend ----
+# 1) AraBERT, if the fine-tuned models saved by notebooks/02_colab_pipeline.ipynb are in
+#    models/arabert_off and models/arabert_hs (needs `transformers` + `torch`).
+#    Force the baseline with the environment variable DEMO_BACKEND=logreg.
+# 2) otherwise TF-IDF + logistic regression (models/logreg_*.joblib, or trained in a few seconds).
 def make_model():
     # LogisticRegression (not LinearSVC) because it outputs probabilities
     return make_pipeline(
@@ -127,17 +124,56 @@ def make_model():
         LogisticRegression(class_weight="balanced", max_iter=2000, C=1.0),
     )
 
-models = {}
-for task in ("off", "hs"):
-    m = make_model().fit(train["clean"], train[task])
-    models[task] = m
-    f1 = f1_score(dev[task], m.predict(dev["clean"]), average="macro")
-    print(f"[startup] baseline {task}: dev macro-F1 = {f1:.4f}")
+def load_logreg():
+    ms = {}
+    for task in ("off", "hs"):
+        f = MODELS / f"logreg_{task}.joblib"
+        try:
+            ms[task] = joblib.load(f)
+        except Exception:
+            ms[task] = make_model().fit(train["clean"], train[task])
+            MODELS.mkdir(exist_ok=True)
+            joblib.dump(ms[task], f)
+    return lambda task, texts: ms[task].predict_proba(list(texts))[:, 1]
 
-# To swap in a transformer later, only this function has to change:
-def proba(task, texts):
-    """P(positive class) for a list of CLEANED texts."""
-    return models[task].predict_proba(list(texts))[:, 1]
+def load_transformer(prefix):
+    import torch
+    from transformers import AutoModelForSequenceClassification, AutoTokenizer
+    ms = {}
+    for task in ("off", "hs"):
+        d = MODELS / f"{prefix}_{task}"
+        ms[task] = (AutoTokenizer.from_pretrained(d),
+                    AutoModelForSequenceClassification.from_pretrained(d).eval())
+
+    @torch.no_grad()
+    def _proba(task, texts):
+        tok, mod = ms[task]
+        texts, out = list(texts), []
+        for i in range(0, len(texts), 32):
+            enc = tok(texts[i:i + 32], truncation=True, max_length=96, padding=True, return_tensors="pt")
+            out.append(torch.softmax(mod(**enc).logits, dim=-1)[:, 1].numpy())
+        return np.concatenate(out) if out else np.array([])
+    return _proba
+
+BACKEND = os.environ.get("DEMO_BACKEND", "auto")
+proba, MODEL_NAME = None, None
+if BACKEND in ("auto", "arabert") and all((MODELS / f"arabert_{t}").is_dir() for t in ("off", "hs")):
+    try:
+        proba = load_transformer("arabert")
+        MODEL_NAME = "AraBERT (aubmindlab/bert-base-arabertv02-twitter, fine-tuned)"
+    except Exception as e:  # transformers not installed, incomplete folder...
+        print(f"[startup] AraBERT not loaded ({e}); using the baseline")
+if proba is None:
+    proba = load_logreg()
+    MODEL_NAME = "TF-IDF char n-grams + logistic regression (baseline)"
+
+# real dev scores of the model the demo actually uses (threshold 0.5), shown in the Results tab
+APP_SCORES = []
+for task in ("off", "hs"):
+    pred = (proba(task, dev["clean"]) >= 0.5).astype(int)
+    f1 = f1_score(dev[task], pred, average="macro")
+    APP_SCORES.append({"task": task, "macro-F1": round(f1, 3), "F1 (+)": round(f1_score(dev[task], pred), 3)})
+    print(f"[startup] {MODEL_NAME} | {task}: dev macro-F1 = {f1:.4f}")
 
 # ---- verdict + explanation ----
 def verdict_of(p_off, p_hs, thr):
@@ -255,7 +291,7 @@ def results_table():
 
 # ---- interface ----
 with gr.Blocks(title=T["title"]) as demo:
-    gr.Markdown(f"# {T['title']}\n{T['sub']}")
+    gr.Markdown(f"# {T['title']}\n{T['sub'].format(model=MODEL_NAME)}")
     with gr.Tabs():
         with gr.Tab(T["tab1"]):
             with gr.Row():
@@ -291,6 +327,9 @@ with gr.Blocks(title=T["title"]) as demo:
             kbtn.click(bias_test, [tpl, wds], kout)
 
         with gr.Tab(T["tab4"]):
+            gr.Markdown(T["app_md"].format(model=MODEL_NAME))
+            gr.Dataframe(pd.DataFrame(APP_SCORES).assign(task=lambda x: x["task"].map({"off": T["off"], "hs": T["hs"]})),
+                         interactive=False)
             gr.Markdown(T["res_md"])
             rt = results_table()
             if rt is None:

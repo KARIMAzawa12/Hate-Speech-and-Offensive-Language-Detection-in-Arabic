@@ -1,0 +1,9 @@
+,,macro_f1,macro_f1,pos_precision,pos_precision,pos_recall,pos_recall,pos_f1,pos_f1,runs
+,,mean,std,mean,std,mean,std,mean,std,
+task,model,,,,,,,,,
+hs,arabert,0.8405,,0.6721,,0.7523,,0.71,,1
+hs,logreg,0.7377,,0.4171,,0.7615,,0.539,,1
+hs,svm,0.75,,0.5164,,0.578,,0.5455,,1
+off,arabert,0.829,,0.7506,,0.7896,,0.7696,,1
+off,logreg,0.747,,0.6297,,0.703,,0.6643,,1
+off,svm,0.756,,0.6564,,0.6856,,0.6707,,1

@@ -1,0 +1,4 @@
+model,FA_rate_with_word,FA_rate_without_word,hate_found_with_word,hate_found_without_word,n_nonhate_with_word,n_hate_with_word
+arabert,0.294,0.031,0.933,0.723,17,15
+logreg,0.941,0.087,1.0,0.723,17,15
+svm,0.588,0.043,1.0,0.511,17,15

@@ -1,0 +1,11 @@
+# core: evaluation script + demo app (baseline model)
+pandas>=2.0
+numpy>=1.24
+scikit-learn>=1.3
+joblib>=1.3
+matplotlib>=3.7
+gradio>=4.0
+
+# optional: only needed to run the demo with the fine-tuned AraBERT model (models/arabert_*)
+# torch>=2.1
+# transformers>=4.40

@@ -4,3 +4,5 @@ __pycache__/
 .ipynb_checkpoints/
 out/
 *.zip
+# fine-tuned / pickled models (too large for GitHub)
+models/
