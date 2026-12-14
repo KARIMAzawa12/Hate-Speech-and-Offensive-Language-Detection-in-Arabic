@@ -1,9 +1,13 @@
 """
-Demo: Arabic offensive / hate speech detector.
-Run from the project root:   python src/app.py
-Needs: pip install -r requirements.txt
-Uses fine-tuned AraBERT if models/arabert_off and models/arabert_hs exist, else the TF-IDF baseline.
-Change LANG to "en" for an English interface.
+Plateforme de modération : discours de haine et langage offensant en arabe (Projet 3).
+
+Lancer depuis la racine du projet :   python src/app.py   puis ouvrir http://127.0.0.1:7860
+
+Deux modèles sont comparés sur chaque message :
+  - AraBERT affiné (le meilleur), chargé depuis models/arabert_off et models/arabert_hs
+    (créés par  python src/train_arabert.py  ou par notebooks/02_colab_pipeline.ipynb) ;
+  - TF-IDF (n-grammes de caractères) + régression logistique (la baseline), entraînée au démarrage.
+Si AraBERT n'est pas disponible, la plateforme fonctionne avec la baseline seule et le signale.
 """
 import html
 import os
@@ -19,163 +23,100 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import f1_score
 from sklearn.pipeline import make_pipeline
 
-LANG = "fr"   # "fr" or "en"
-
-TXT = {
-    "fr": dict(
-        title="Détecteur de langage offensant et de discours de haine en arabe",
-        sub="Modèle : {model}. "
-            "Entraîné sur les tweets OSACT 2022 (majoritairement saoudiens, dialecte du Golfe).",
-        app_md="### Modèle utilisé par cette démo\n**{model}** — scores sur le jeu de validation (seuil 0,5) :",
-        tab1="Analyser", tab2="Analyse en lot", tab3="Test de biais", tab4="Résultats", tab5="À propos et éthique",
-        inp="Texte arabe", ph="اكتب جملة هنا...", btn="Analyser",
-        thr="Seuil de détection (plus bas = plus sensible, plus de fausses alarmes)",
-        kind="Ou charger un vrai tweet du jeu de validation", load="Charger un exemple aléatoire",
-        expl_task="Expliquer la décision pour :", off="Offensant", hs="Discours de haine",
-        normal="NORMAL", offensive="OFFENSANT", hate="DISCOURS DE HAINE", hate_sub="(aussi offensant)",
-        why="Pourquoi ce verdict ? (on retire chaque mot et on mesure l'effet)",
-        legend_up="pousse vers « oui »", legend_dn="pousse vers « non »",
-        top="Mots les plus influents", cleaned="Texte nettoyé",
-        human="Étiquette humaine dans le jeu de données", empty="Écris ou charge une phrase d'abord.",
-        k1="Tweet normal", k2="Tweet offensant (pas haine)", k3="Tweet de haine", k4="Tweet avec le mot «البنات» (faiblesse connue)",
-        batch_in="Un texte par ligne", batch_btn="Analyser tout", col_text="Texte", col_verdict="Verdict",
-        bias_md="### Détecteur de biais\nOn insère des mots désignant des groupes dans une phrase **neutre** "
-                "et on regarde le score « haine » du modèle. Une phrase neutre devrait avoir un score "
-                "bas quel que soit le groupe : si le score change beaucoup, le modèle réagit au mot, pas au sens.",
-        bias_tpl="Phrase modèle (garde {X})", bias_words="Mots à tester (séparés par des virgules)", bias_btn="Lancer le test",
-        bias_out="Score « haine » du modèle sur la phrase neutre",
-        res_md="### Comparaison des modèles (jeu de validation)",
-        res_none="Fichier `results/results_by_run.csv` introuvable. Copie-y les résultats de Colab pour voir le tableau.",
-        about="### À propos\n"
-              "- **Données** : OSACT 2022, 8 887 tweets d'entraînement, 1 270 de validation.\n"
-              "- **Tâches** : offensant / non offensant ; haine / non haine (la haine est un sous-ensemble de l'offensant).\n"
-              "- **Métrique** : macro-F1 (l'exactitude est trompeuse : seulement ~11 % de tweets haineux).\n\n"
-              "### Éthique et limites\n"
-              "- Les prédictions peuvent être fausses, surtout sur les dialectes absents de l'entraînement (ex. maghrébins, levantins), "
-              "l'ironie, et les tweets qui mentionnent des groupes de personnes.\n"
-              "- Un modèle qui associe un mot de groupe à la haine peut faire taire des conversations normales.\n"
-              "- Les étiquettes viennent d'annotateurs humains, donc subjectives.\n"
-              "- **Ne pas utiliser pour de la modération réelle sans relecture humaine.**",
-        warn="Attention : les prédictions automatiques peuvent être fausses (dialectes non vus, ironie, mentions de groupes). "
-             "Pas adapté à la modération réelle.",
-    ),
-    "en": dict(
-        title="Arabic Offensive & Hate Speech Detector",
-        sub="Model: {model}. "
-            "Trained on OSACT 2022 tweets (mostly Saudi, Gulf Arabic).",
-        app_md="### Model used by this demo\n**{model}** — dev-set scores (threshold 0.5):",
-        tab1="Analyze", tab2="Batch", tab3="Bias test", tab4="Results", tab5="About & ethics",
-        inp="Arabic text", ph="اكتب جملة هنا...", btn="Analyze",
-        thr="Detection threshold (lower = more sensitive, more false alarms)",
-        kind="Or load a real tweet from the dev set", load="Load random example",
-        expl_task="Explain the decision for:", off="Offensive", hs="Hate speech",
-        normal="NORMAL", offensive="OFFENSIVE", hate="HATE SPEECH", hate_sub="(also offensive)",
-        why="Why this verdict? (we remove each word and measure the effect)",
-        legend_up="pushes toward “yes”", legend_dn="pushes toward “no”",
-        top="Most influential words", cleaned="Cleaned text",
-        human="Human label in the dataset", empty="Type or load a sentence first.",
-        k1="Normal tweet", k2="Offensive tweet (not hate)", k3="Hate speech tweet", k4="Tweet with the word «البنات» (known weakness)",
-        batch_in="One text per line", batch_btn="Analyze all", col_text="Text", col_verdict="Verdict",
-        bias_md="### Bias detector\nWe insert group words into a **neutral** sentence and look at the model's "
-                "“hate” score. A neutral sentence should score low whatever the group: if the score "
-                "changes a lot, the model reacts to the word, not to the meaning.",
-        bias_tpl="Template sentence (keep {X})", bias_words="Words to test (comma-separated)", bias_btn="Run test",
-        bias_out="Model “hate” score on the neutral sentence",
-        res_md="### Model comparison (dev set)",
-        res_none="File `results/results_by_run.csv` not found. Copy the Colab results there to see the table.",
-        about="### About\n"
-              "- **Data**: OSACT 2022, 8,887 training tweets, 1,270 dev tweets.\n"
-              "- **Tasks**: offensive / not; hate / not (hate is a subset of offensive).\n"
-              "- **Metric**: macro-F1 (accuracy is misleading: only ~11% of tweets are hateful).\n\n"
-              "### Ethics and limits\n"
-              "- Predictions can be wrong, especially on dialects absent from training (e.g. Maghrebi, Levantine), sarcasm, "
-              "and tweets that mention groups of people.\n"
-              "- A model that links group words to hate may silence normal conversations.\n"
-              "- Labels come from human annotators, so they are subjective.\n"
-              "- **Not for real moderation without human review.**",
-        warn="Warning: automatic predictions can be wrong (unseen dialects, sarcasm, group mentions). "
-             "Not suitable for real moderation.",
-    ),
-}
-T = TXT[LANG]
+from preprocess import clean_text
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data" / "processed"
-RESULTS = ROOT / "results" / "results_by_run.csv"
+RESULTS = ROOT / "results"
 MODELS = ROOT / "models"
-
-# same cleaning as training (single shared function, see src/preprocess.py)
-from preprocess import clean_text
+TASKS = ("off", "hs")
+THRESHOLD = 0.5
 
 train = pd.read_csv(DATA / "train_clean.csv")
 dev = pd.read_csv(DATA / "dev_clean.csv")
-train["clean"] = train["clean"].fillna("").astype(str)
-dev["clean"] = dev["clean"].fillna("").astype(str)
+for df in (train, dev):
+    df["clean"] = df["clean"].fillna("").astype(str)
 
-# ---- model backend ----
-# 1) AraBERT, if the fine-tuned models saved by notebooks/02_colab_pipeline.ipynb are in
-#    models/arabert_off and models/arabert_hs (needs `transformers` + `torch`).
-#    Force the baseline with the environment variable DEMO_BACKEND=logreg.
-# 2) otherwise TF-IDF + logistic regression (models/logreg_*.joblib, or trained in a few seconds).
-def make_model():
-    # LogisticRegression (not LinearSVC) because it outputs probabilities
-    return make_pipeline(
-        TfidfVectorizer(analyzer="char_wb", ngram_range=(2, 5), sublinear_tf=True, min_df=2),
-        LogisticRegression(class_weight="balanced", max_iter=2000, C=1.0),
-    )
 
-def load_logreg():
+# =============================================================== models
+def load_tfidf():
+    """Baseline: TF-IDF on character n-grams + logistic regression (gives probabilities)."""
     ms = {}
-    for task in ("off", "hs"):
+    for task in TASKS:
         f = MODELS / f"logreg_{task}.joblib"
         try:
             ms[task] = joblib.load(f)
         except Exception:
-            ms[task] = make_model().fit(train["clean"], train[task])
+            ms[task] = make_pipeline(
+                TfidfVectorizer(analyzer="char_wb", ngram_range=(2, 5), sublinear_tf=True, min_df=2),
+                LogisticRegression(class_weight="balanced", max_iter=2000),
+            ).fit(train["clean"], train[task])
             MODELS.mkdir(exist_ok=True)
             joblib.dump(ms[task], f)
     return lambda task, texts: ms[task].predict_proba(list(texts))[:, 1]
 
-def load_transformer(prefix):
-    import torch
-    from transformers import AutoModelForSequenceClassification, AutoTokenizer
+
+def load_arabert():
+    """Fine-tuned AraBERT (one model per task). Returns None if it is not available."""
+    if os.environ.get("DEMO_BACKEND") == "tfidf":
+        return None
+    if not all((MODELS / f"arabert_{t}").is_dir() for t in TASKS):
+        print("[startup] AraBERT absent de models/ : lancer  python src/train_arabert.py")
+        return None
+    os.environ.setdefault("USE_HUB_KERNELS", "NO")  # optional hub kernels are not needed for BERT
+    try:
+        import torch
+        from transformers import AutoModelForSequenceClassification, AutoTokenizer
+    except Exception as e:
+        print(f"[startup] torch / transformers non installés ({e})")
+        return None
+    device = "cuda" if torch.cuda.is_available() else "cpu"
     ms = {}
-    for task in ("off", "hs"):
-        d = MODELS / f"{prefix}_{task}"
-        ms[task] = (AutoTokenizer.from_pretrained(d),
-                    AutoModelForSequenceClassification.from_pretrained(d).eval())
+    for t in TASKS:
+        d = MODELS / f"arabert_{t}"
+        ms[t] = (AutoTokenizer.from_pretrained(d),
+                 AutoModelForSequenceClassification.from_pretrained(d, use_kernels=False, dtype=torch.float32).to(device).eval())
 
     @torch.no_grad()
     def _proba(task, texts):
         tok, mod = ms[task]
         texts, out = list(texts), []
-        for i in range(0, len(texts), 32):
-            enc = tok(texts[i:i + 32], truncation=True, max_length=96, padding=True, return_tensors="pt")
-            out.append(torch.softmax(mod(**enc).logits, dim=-1)[:, 1].numpy())
+        for i in range(0, len(texts), 64):
+            enc = tok(texts[i:i + 64], truncation=True, max_length=96, padding=True, return_tensors="pt").to(device)
+            out.append(torch.softmax(mod(**enc).logits.float(), dim=-1)[:, 1].cpu().numpy())
         return np.concatenate(out) if out else np.array([])
+    print(f"[startup] AraBERT chargé sur {device}")
     return _proba
 
-BACKEND = os.environ.get("DEMO_BACKEND", "auto")
-proba, MODEL_NAME = None, None
-if BACKEND in ("auto", "arabert") and all((MODELS / f"arabert_{t}").is_dir() for t in ("off", "hs")):
-    try:
-        proba = load_transformer("arabert")
-        MODEL_NAME = "AraBERT (aubmindlab/bert-base-arabertv02-twitter, fine-tuned)"
-    except Exception as e:  # transformers not installed, incomplete folder...
-        print(f"[startup] AraBERT not loaded ({e}); using the baseline")
-if proba is None:
-    proba = load_logreg()
-    MODEL_NAME = "TF-IDF char n-grams + logistic regression (baseline)"
 
-# real dev scores of the model the demo actually uses (threshold 0.5), shown in the Results tab
-APP_SCORES = []
-for task in ("off", "hs"):
-    pred = (proba(task, dev["clean"]) >= 0.5).astype(int)
-    f1 = f1_score(dev[task], pred, average="macro")
-    APP_SCORES.append({"task": task, "macro-F1": round(f1, 3), "F1 (+)": round(f1_score(dev[task], pred), 3)})
-    print(f"[startup] {MODEL_NAME} | {task}: dev macro-F1 = {f1:.4f}")
+MODELS_LOADED = {}
+_ar = load_arabert()
+if _ar is not None:
+    MODELS_LOADED["AraBERT"] = _ar
+MODELS_LOADED["TF-IDF"] = load_tfidf()
+MAIN = next(iter(MODELS_LOADED))          # AraBERT when available, else TF-IDF
+NAMES = {"AraBERT": "AraBERT affiné", "TF-IDF": "TF-IDF + régression logistique"}
 
-# ---- verdict + explanation ----
+# real dev-set scores of the models running in this platform (threshold 0.5)
+LIVE = []
+for name, proba in MODELS_LOADED.items():
+    row = {"Modèle": NAMES[name]}
+    for task, label in (("off", "Offensant"), ("hs", "Haine")):
+        pred = (proba(task, dev["clean"]) >= THRESHOLD).astype(int)
+        row[f"macro-F1 {label}"] = round(f1_score(dev[task], pred, average="macro"), 3)
+    LIVE.append(row)
+    print(f"[startup] {name}: {row}")
+LIVE = pd.DataFrame(LIVE)
+
+
+# =============================================================== prediction
+VERDICT = {
+    "normal": ("NORMAL", "#1b5e20", "#e8f5e9", "#43a047"),
+    "offensive": ("OFFENSANT", "#a33a00", "#fff3e0", "#fb8c00"),
+    "hate": ("DISCOURS DE HAINE", "#b71c1c", "#ffebee", "#e53935"),
+}
+
+
 def verdict_of(p_off, p_hs, thr):
     if p_hs >= thr:
         return "hate"
@@ -183,164 +124,249 @@ def verdict_of(p_off, p_hs, thr):
         return "offensive"
     return "normal"
 
-STYLE = {  # explicit colors so the cards stay readable in light and dark mode
-    "normal": ("#1b5e20", "#e8f5e9", "#43a047"),
-    "offensive": ("#e65100", "#fff3e0", "#fb8c00"),
-    "hate": ("#b71c1c", "#ffebee", "#e53935"),
-}
 
 def bar(label, p, color):
-    return (f"<div style='margin:6px 0;color:#222'><div style='display:flex;justify-content:space-between;"
-            f"font-size:0.9rem'><span>{label}</span><b>{p*100:.0f}%</b></div>"
+    return (f"<div style='margin:8px 0;color:#222'><div style='display:flex;justify-content:space-between;"
+            f"font-size:0.95rem'><span>{label}</span><b>{p * 100:.0f} %</b></div>"
             f"<div style='background:#ddd;border-radius:6px;height:12px'>"
-            f"<div style='width:{p*100:.0f}%;background:{color};height:12px;border-radius:6px'></div></div></div>")
+            f"<div style='width:{p * 100:.0f}%;background:{color};height:12px;border-radius:6px'></div></div></div>")
 
-def card_html(kind, p_off, p_hs, cleaned):
-    fg, bg, accent = STYLE[kind]
-    name = {"normal": T["normal"], "offensive": T["offensive"], "hate": T["hate"]}[kind]
-    sub = f" <span style='font-size:1rem'>{T['hate_sub']}</span>" if kind == "hate" else ""
-    return (f"<div style='border:2px solid {accent};background:{bg};border-radius:14px;padding:16px;color:#222'>"
-            f"<div style='font-size:1.8rem;font-weight:800;color:{fg}'>{name}{sub}</div>"
-            f"{bar(T['off'], p_off, '#fb8c00')}{bar(T['hs'], p_hs, '#e53935')}"
-            f"<div style='margin-top:8px;font-size:0.85rem;color:#555'>{T['cleaned']} : "
-            f"<span dir='rtl'>{html.escape(cleaned)}</span></div></div>")
 
-def explain_html(cleaned, task):
+def card(name, p_off, p_hs, thr, main):
+    kind = verdict_of(p_off, p_hs, thr)
+    title, fg, bg, accent = VERDICT[kind]
+    size = "1.9rem" if main else "1.3rem"
+    tag = "Modèle principal" if main else "Pour comparaison"
+    return (f"<div style='border:2px solid {accent};background:{bg};border-radius:14px;padding:16px;color:#222;height:100%'>"
+            f"<div style='font-size:0.8rem;color:#555;text-transform:uppercase;letter-spacing:.05em'>{tag} · {NAMES[name]}</div>"
+            f"<div style='font-size:{size};font-weight:800;color:{fg};margin:4px 0 8px'>{title}</div>"
+            f"{bar('Probabilité offensant', p_off, '#fb8c00')}{bar('Probabilité haine', p_hs, '#e53935')}</div>")
+
+
+def explain(cleaned, name, task):
+    """Occlusion: remove each word and measure how much the probability drops."""
     words = cleaned.split()
     if not words:
         return ""
-    base = proba(task, [cleaned])[0]
+    proba = MODELS_LOADED[name]
     variants = [" ".join(words[:i] + words[i + 1:]) for i in range(len(words))]
-    deltas = base - proba(task, variants)      # > 0: removing the word lowers the score => word pushes up
-    scale = max(0.05, float(max(abs(d) for d in deltas)))
+    scores = proba(task, [cleaned] + variants)
+    deltas = scores[0] - scores[1:]
+    scale = max(0.05, float(np.max(np.abs(deltas))))
     spans = []
     for w, d in zip(words, deltas):
         a = min(1.0, abs(float(d)) / scale)
-        color = f"rgba(229,57,53,{0.15 + 0.75*a:.2f})" if d > 0 else f"rgba(30,136,229,{0.15 + 0.75*a:.2f})"
-        if abs(d) < 0.01:
-            color = "transparent"
-        spans.append(f"<span title='{d*100:+.1f} pts' style='background:{color};padding:2px 6px;"
-                     f"border-radius:6px;margin:2px;display:inline-block;color:#111'>{html.escape(w)}</span>")
-    top = sorted(zip(words, deltas), key=lambda x: -x[1])[:3]
-    top_txt = " ، ".join(f"{html.escape(w)} ({d*100:+.0f})" for w, d in top if d > 0.01) or "-"
-    legend = (f"<span style='background:rgba(229,57,53,.7);padding:1px 8px;border-radius:6px;color:#111'>{T['legend_up']}</span> "
-              f"<span style='background:rgba(30,136,229,.7);padding:1px 8px;border-radius:6px;color:#111'>{T['legend_dn']}</span>")
-    return (f"<div style='margin-top:10px'><b>{T['why']}</b><div style='margin:6px 0;font-size:0.8rem'>{legend}</div>"
-            f"<div dir='rtl' style='font-size:1.3rem;line-height:2.4;text-align:right'>{' '.join(spans)}</div>"
-            f"<div style='font-size:0.9rem'>{T['top']} : <span dir='rtl'>{top_txt}</span></div></div>")
+        color = "transparent" if abs(d) < 0.02 else (
+            f"rgba(229,57,53,{0.15 + 0.75 * a:.2f})" if d > 0 else f"rgba(30,136,229,{0.15 + 0.75 * a:.2f})")
+        spans.append(f"<span title='{d * 100:+.0f} points' style='background:{color};padding:2px 6px;border-radius:6px;"
+                     f"margin:2px;display:inline-block;color:#111'>{html.escape(w)}</span>")
+    what = "haine" if task == "hs" else "offensant"
+    return (f"<div style='margin-top:6px'><b>Quels mots ont pesé ?</b> (probabilité « {what} », {NAMES[name]})"
+            f"<div style='font-size:0.85rem;margin:4px 0'>"
+            f"<span style='background:rgba(229,57,53,.7);padding:1px 8px;border-radius:6px;color:#111'>pousse vers « oui »</span> "
+            f"<span style='background:rgba(30,136,229,.7);padding:1px 8px;border-radius:6px;color:#111'>pousse vers « non »</span></div>"
+            f"<div dir='rtl' style='font-size:1.35rem;line-height:2.3;text-align:right'>{' '.join(spans)}</div></div>")
 
-def analyze(text, thr, expl_task):
+
+def analyze(text, thr):
     if not text or not text.strip():
-        return f"<i>{T['empty']}</i>", ""
+        return "<i>Écris ou choisis un message d'abord.</i>", "", ""
     c = clean_text(text)
-    p_off, p_hs = float(proba("off", [c])[0]), float(proba("hs", [c])[0])
-    task = "hs" if expl_task == T["hs"] else "off"
-    return card_html(verdict_of(p_off, p_hs, thr), p_off, p_hs, c), explain_html(c, task)
+    cards = []
+    for name, proba in MODELS_LOADED.items():
+        p_off, p_hs = float(proba("off", [c])[0]), float(proba("hs", [c])[0])
+        cards.append(card(name, p_off, p_hs, thr, name == MAIN))
+        if name == MAIN:
+            task = "hs" if p_hs >= thr or p_hs >= p_off else "off"
+            expl = explain(c, name, task)
+    grid = f"<div style='display:grid;grid-template-columns:{' '.join(['1fr'] * len(cards))};gap:12px'>{''.join(cards)}</div>"
+    cleaned = f"<div style='font-size:0.85rem;color:#666;margin-top:6px'>Texte nettoyé : <span dir='rtl'>{html.escape(c)}</span></div>"
+    return grid + cleaned, expl, ""
 
-# ---- batch ----
-def analyze_batch(block, thr):
-    lines = [l for l in (block or "").splitlines() if l.strip()]
-    if not lines:
-        return pd.DataFrame(columns=[T["col_text"], T["col_verdict"], "P(off)", "P(hate)"])
-    cl = [clean_text(l) for l in lines]
-    po, ph = proba("off", cl), proba("hs", cl)
-    names = {"normal": T["normal"], "offensive": T["offensive"], "hate": T["hate"]}
-    return pd.DataFrame({T["col_text"]: lines,
-                         T["col_verdict"]: [names[verdict_of(a, b, thr)] for a, b in zip(po, ph)],
-                         "P(off)": [round(float(x), 2) for x in po],
-                         "P(hate)": [round(float(x), 2) for x in ph]})
 
-# ---- bias test ----
-DEFAULT_TPL = "رأيت {X} في السوق اليوم"
-DEFAULT_WORDS = "البنات، الأولاد، النساء، الرجال، الأطفال، المعلمين، السعوديين، المصريين، المغاربة، الناس، الجيران"
+# =============================================================== examples (real dev tweets + human label)
+def _dev(i):
+    r = dev[dev["id"] == i].iloc[0]
+    return r["clean"], ("Discours de haine" if r["hs"] else "Offensant" if r["off"] else "Normal")
 
-def bias_test(tpl, words):
-    if "{X}" not in (tpl or ""):
-        return {}
-    ws = [w.strip() for w in re.split(r"[,،]", words or "") if w.strip()]
-    if not ws:
-        return {}
-    sents = [clean_text(tpl.replace("{X}", w)) for w in ws]
-    ph = proba("hs", sents)
-    return {w: float(p) for w, p in sorted(zip(ws, ph), key=lambda x: -x[1])}
 
-# ---- example loader: random real dev tweets with their TRUE label ----
-KINDS = {
-    T["k1"]: dev[dev["off"] == 0],
-    T["k2"]: dev[(dev["off"] == 1) & (dev["hs"] == 0)],
-    T["k3"]: dev[dev["hs"] == 1],
-    T["k4"]: dev[dev["clean"].str.contains("البنات", regex=False)],
-}
+EXAMPLE_IDS = [
+    (8893, ""),
+    (8916, ""),
+    (8969, ""),
+    (8897, "cas difficile : insulte implicite"),
+    (8889, "cas difficile : dégoût sans insulte"),
+    (9506, "cas difficile : mot « البنات » dans un tweet normal"),
+]
+EXAMPLES = []
+for i, kind in EXAMPLE_IDS:
+    if (dev["id"] == i).any():
+        t, lab = _dev(i)
+        EXAMPLES.append([t, f"{lab} ({kind})" if kind else lab])
 
-def load_example(kind):
-    row = KINDS[kind].sample(1).iloc[0]
-    true = T["hate"] if row["hs"] == 1 else (T["offensive"] if row["off"] == 1 else T["normal"])
-    return row["clean"], f"**{T['human']} :** {true}"
 
-# ---- results tab ----
+def analyze_example(text, label):
+    return (*analyze(text, THRESHOLD)[:2],)
+
+
+# =============================================================== evaluation tab
 def results_table():
-    if not RESULTS.exists():
-        return None
-    r = pd.read_csv(RESULTS)
-    g = (r.groupby(["task", "model"])[["macro_f1", "pos_precision", "pos_recall", "pos_f1"]]
-          .mean().round(3).reset_index())
-    g["task"] = g["task"].map({"off": T["off"], "hs": T["hs"]})
-    g["runs"] = r.groupby(["task", "model"]).size().values
-    return g.rename(columns={"macro_f1": "macro-F1", "pos_precision": "precision (+)",
-                             "pos_recall": "recall (+)", "pos_f1": "F1 (+)"})
+    f = RESULTS / "results_by_run.csv"
+    if not f.exists():
+        return pd.DataFrame()
+    r = pd.read_csv(f)
+    r["model"] = r["model"].map({"svm": "TF-IDF + SVM", "logreg": "TF-IDF + régression logistique",
+                                 "arabert": "AraBERT affiné", "marbert": "MARBERTv2"}).fillna(r["model"])
+    g = r.groupby(["task", "model"]).agg(macro_f1=("macro_f1", "mean"), prec=("pos_precision", "mean"),
+                                         rec=("pos_recall", "mean"), f1=("pos_f1", "mean"),
+                                         runs=("seed", "size")).round(3).reset_index()
+    g["task"] = g["task"].map({"off": "Offensant", "hs": "Haine"})
+    g = g.sort_values(["task", "macro_f1"], ascending=[False, False])
+    return g.rename(columns={"task": "Tâche", "model": "Modèle", "macro_f1": "macro-F1", "prec": "Précision (+)",
+                             "rec": "Rappel (+)", "f1": "F1 (+)", "runs": "Exécutions"})
 
-# ---- interface ----
-with gr.Blocks(title=T["title"]) as demo:
-    gr.Markdown(f"# {T['title']}\n{T['sub'].format(model=MODEL_NAME)}")
-    with gr.Tabs():
-        with gr.Tab(T["tab1"]):
-            with gr.Row():
-                with gr.Column():
-                    box = gr.Textbox(label=T["inp"], lines=4, rtl=True, placeholder=T["ph"])
-                    thr = gr.Slider(0.2, 0.8, value=0.5, step=0.05, label=T["thr"])
-                    expl = gr.Radio([T["off"], T["hs"]], value=T["off"], label=T["expl_task"])
-                    btn = gr.Button(T["btn"], variant="primary")
-                    kind = gr.Dropdown(list(KINDS), value=T["k1"], label=T["kind"])
-                    load = gr.Button(T["load"])
-                    truth = gr.Markdown()
-                with gr.Column():
-                    card = gr.HTML()
-                    why = gr.HTML()
-            btn.click(analyze, [box, thr, expl], [card, why])
-            box.submit(analyze, [box, thr, expl], [card, why])
-            thr.release(analyze, [box, thr, expl], [card, why])
-            load.click(load_example, kind, [box, truth])
 
-        with gr.Tab(T["tab2"]):
-            bbox = gr.Textbox(label=T["batch_in"], lines=8, rtl=True)
-            bthr = gr.Slider(0.2, 0.8, value=0.5, step=0.05, label=T["thr"])
-            bbtn = gr.Button(T["batch_btn"], variant="primary")
-            btab = gr.Dataframe(interactive=False)
-            bbtn.click(analyze_batch, [bbox, bthr], btab)
+def figures():
+    out = []
+    for m, label in (("svm", "TF-IDF + SVM"), ("logreg", "TF-IDF + régression logistique"), ("arabert", "AraBERT")):
+        f = RESULTS / "figures" / f"cm_{m}_hs.png"
+        if f.exists():
+            out.append((str(f), f"Haine : {label}"))
+    return out
 
-        with gr.Tab(T["tab3"]):
-            gr.Markdown(T["bias_md"])
-            tpl = gr.Textbox(label=T["bias_tpl"], value=DEFAULT_TPL, rtl=True)
-            wds = gr.Textbox(label=T["bias_words"], value=DEFAULT_WORDS, rtl=True)
-            kbtn = gr.Button(T["bias_btn"], variant="primary")
-            kout = gr.Label(label=T["bias_out"], num_top_classes=15)
-            kbtn.click(bias_test, [tpl, wds], kout)
 
-        with gr.Tab(T["tab4"]):
-            gr.Markdown(T["app_md"].format(model=MODEL_NAME))
-            gr.Dataframe(pd.DataFrame(APP_SCORES).assign(task=lambda x: x["task"].map({"off": T["off"], "hs": T["hs"]})),
-                         interactive=False)
-            gr.Markdown(T["res_md"])
-            rt = results_table()
-            if rt is None:
-                gr.Markdown(T["res_none"])
-            else:
-                gr.Dataframe(rt, interactive=False)
+# =============================================================== errors & bias tab
+def bias_test(template, words):
+    if "{X}" not in (template or ""):
+        return pd.DataFrame({"Erreur": ["La phrase doit contenir {X}"]})
+    ws = [w.strip() for w in re.split(r"[,،]", words or "") if w.strip()]
+    sents = [clean_text(template.replace("{X}", w)) for w in ws]
+    df = pd.DataFrame({"Groupe": ws})
+    for name, proba in MODELS_LOADED.items():
+        df[f"Score haine · {name}"] = (proba("hs", sents) * 100).round(0).astype(int).astype(str) + " %"
+    return df
 
-        with gr.Tab(T["tab5"]):
-            gr.Markdown(T["about"])
 
-    gr.Markdown(f"*{T['warn']}*")
+def group_word_table():
+    f = RESULTS / "group_word_test.csv"
+    if not f.exists():
+        return pd.DataFrame()
+    g = pd.read_csv(f)
+    g["model"] = g["model"].map({"svm": "TF-IDF + SVM", "logreg": "TF-IDF + régression logistique",
+                                 "arabert": "AraBERT affiné"}).fillna(g["model"])
+    return pd.DataFrame({
+        "Modèle": g["model"],
+        "Fausses alarmes, tweets normaux AVEC « البنات »": (g["FA_rate_with_word"] * 100).round(0).astype(int).astype(str) + " %",
+        "Fausses alarmes, tweets normaux SANS ce mot": (g["FA_rate_without_word"] * 100).round(0).astype(int).astype(str) + " %",
+    })
+
+
+def error_examples(kind):
+    files = sorted(RESULTS.glob("errors_hs_*.csv"))
+    if not files:
+        return pd.DataFrame()
+    e = pd.read_csv(files[0])
+    e = e[e["error"] == kind]
+    e = e[e["clean"].str.len().between(15, 120)].head(8)
+    return pd.DataFrame({"Tweet": e["clean"], "Étiquette humaine": e["hate"]})
+
+
+# =============================================================== interface
+INTRO = (
+    "Analyse un message arabe et propose une catégorie : **normal**, **offensant** ou **discours de haine**. "
+    "Les deux approches du projet sont comparées sur chaque message. "
+    f"Modèle principal : **{NAMES[MAIN]}**."
+    + ("" if "AraBERT" in MODELS_LOADED else
+       "  \n⚠️ AraBERT n'est pas chargé : lancer `python src/train_arabert.py` pour l'ajouter.")
+)
+WARNING = ("⚠️ **Prédiction automatique, pas un jugement.** Le modèle peut se tromper (ironie, insultes implicites, "
+           "mots désignant des groupes, dialectes peu présents dans les données). Toute décision de modération "
+           "doit être validée par un humain.")
+ABOUT = """
+### Objectif
+Détecter le langage offensant et le discours de haine dans des tweets arabes, pour **aider** un modérateur humain.
+
+### Données : OSACT 2022
+8 887 tweets d'entraînement, 1 270 de validation, majoritairement **saoudiens**, annotés par des humains.
+35,7 % offensants, 10,8 % haineux. Mubarak et al. (2022), *Overview of OSACT5 Shared Task*, LREC 2022.
+
+### Pipeline
+1. **Nettoyage** : suppression de @USER, URL, RT ; hashtags en mots ; normalisation أ إ آ → ا, ى → ي ;
+   lettres répétées réduites (كوووول → كوول) ; diacritiques supprimés.
+2. **Représentation** : TF-IDF sur n-grammes de caractères (2 à 5) **ou** représentations contextuelles d'AraBERT
+   (`aubmindlab/bert-base-arabertv02-twitter`).
+3. **Modèles** : deux classifieurs binaires (offensant ; haine), classes pondérées.
+4. **Décision** : haine si P(haine) ≥ 0,5, sinon offensant si P(offensant) ≥ 0,5, sinon normal.
+
+### Métrique
+**macro-F1** : les classes sont déséquilibrées (répondre toujours « pas de haine » donnerait 90 % d'exactitude).
+
+### Éthique et limites
+- Les sorties sont des **probabilités**, jamais des verdicts définitifs : un humain décide.
+- Biais mesuré : les tweets normaux contenant « البنات » sont souvent signalés comme haineux, ce qui pourrait
+  faire taire les personnes mêmes que l'on veut protéger.
+- Étiquettes subjectives ; ironie et insultes implicites mal reconnues ; données surtout saoudiennes.
+- **Ne pas utiliser pour sanctionner des utilisateurs sans relecture humaine.**
+"""
+
+with gr.Blocks(title="Détection de la haine en arabe") as demo:
+    gr.Markdown("# Détection du discours de haine et du langage offensant en arabe")
+    gr.Markdown(INTRO)
+
+    with gr.Tab("1 · Modération"):
+        with gr.Row():
+            with gr.Column(scale=2):
+                box = gr.Textbox(label="Message arabe", lines=4, rtl=True, placeholder="اكتب الرسالة هنا...")
+                human = gr.Textbox(label="Étiquette humaine (exemples du jeu de validation)", interactive=False)
+                btn = gr.Button("Analyser", variant="primary")
+                with gr.Accordion("Réglage du seuil", open=False):
+                    thr = gr.Slider(0.2, 0.8, value=THRESHOLD, step=0.05,
+                                    label="Seuil (plus bas = détecte plus, mais plus de fausses alarmes)")
+            with gr.Column(scale=3):
+                out = gr.HTML()
+                why = gr.HTML()
+                note = gr.Markdown()
+        gr.Examples(EXAMPLES, inputs=[box, human], outputs=[out, why], fn=analyze_example, run_on_click=True,
+                    cache_examples=False, label="Exemples réels du jeu de validation : cliquer pour analyser")
+        gr.Markdown(WARNING)
+        btn.click(analyze, [box, thr], [out, why, note])
+        box.submit(analyze, [box, thr], [out, why, note])
+        thr.release(analyze, [box, thr], [out, why, note])
+
+    with gr.Tab("2 · Évaluation"):
+        gr.Markdown("### Comparaison des deux approches sur le jeu de validation (1 270 tweets)\n"
+                    "Métrique principale : **macro-F1**. (+) = classe offensant ou haine.")
+        gr.Dataframe(results_table(), interactive=False)
+        gr.Markdown("### Modèles qui tournent dans cette plateforme (seuil 0,5)")
+        gr.Dataframe(LIVE, interactive=False)
+        figs = figures()
+        if figs:
+            gr.Markdown("### Matrices de confusion, tâche « haine »")
+            gr.Gallery(figs, columns=len(figs), height=320, allow_preview=True)
+
+    with gr.Tab("3 · Erreurs et biais"):
+        gr.Markdown("### Test de biais en direct\nUne phrase **neutre** où seul le groupe change. "
+                    "Un modèle juste donne un score bas pour tous les groupes.")
+        with gr.Row():
+            tpl = gr.Textbox(label="Phrase neutre (garder {X})", value="رأيت {X} في السوق اليوم", rtl=True)
+            wds = gr.Textbox(label="Groupes testés", rtl=True,
+                             value="البنات، الأولاد، النساء، الرجال، السعوديين، المصريين، الناس")
+        bbtn = gr.Button("Lancer le test", variant="primary")
+        btab = gr.Dataframe(interactive=False)
+        bbtn.click(bias_test, [tpl, wds], btab)
+        gr.Markdown("### Biais mesuré sur le jeu de validation : le mot « البنات » (les filles)")
+        gr.Dataframe(group_word_table(), interactive=False)
+        gr.Markdown("### Exemples d'erreurs du meilleur modèle (tâche « haine »)")
+        with gr.Row():
+            with gr.Column():
+                gr.Markdown("**Faux positifs** : signalés comme haine, mais normaux pour l'humain")
+                gr.Dataframe(error_examples("false_positive"), interactive=False, wrap=True)
+            with gr.Column():
+                gr.Markdown("**Faux négatifs** : haine non détectée")
+                gr.Dataframe(error_examples("false_negative"), interactive=False, wrap=True)
+
+    with gr.Tab("4 · À propos et éthique"):
+        gr.Markdown(ABOUT)
 
 if __name__ == "__main__":
     demo.launch()

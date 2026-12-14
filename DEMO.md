@@ -2,70 +2,74 @@
 
 Durée : environ 4 minutes. Présentée par Karima, diapositive 15.
 
-## La veille
+## Préparation (une seule fois)
 
-1. Installer les dépendances (une seule fois) :
+1. **Entraîner AraBERT sur Colab** (GPU gratuit, environ 20 minutes) : ouvrir
+   `notebooks/03_train_arabert_colab.ipynb` dans Colab, choisir le GPU T4, puis « Tout exécuter ».
+   Dézipper le fichier `arabert_models.zip` téléchargé dans le dossier du projet.
+2. Sur le PC :
    ```
    pip install -r requirements.txt
+   pip install torch transformers
+   python src/evaluate.py           # recalcule tous les résultats, figures et tests de biais
    ```
-2. Lancer une fois l'évaluation, qui enregistre les modèles dans `models/` et remplit l'onglet « Résultats » :
-   ```
-   python src/evaluate.py
-   ```
-3. Lancer l'application et **tester tout le scénario ci-dessous**, en notant les verdicts obtenus :
-   ```
-   python src/app.py
-   ```
-4. Faire des **captures d'écran** de chaque onglet (plan B si l'ordinateur pose problème).
-5. Garder ce fichier ouvert pour copier-coller les exemples : ne pas taper l'arabe en direct.
+
+Sur un PC avec GPU NVIDIA, on peut aussi lancer directement `python src/train_arabert.py`
+(sur processeur seul, compter 6 à 8 heures).
+Sans AraBERT, la plateforme fonctionne avec la baseline TF-IDF seule et l'indique en haut de la page.
 
 ## Le jour J
 
-- Lancer `python src/app.py` **10 minutes avant** et ouvrir http://127.0.0.1:7860 dans le navigateur.
+- Lancer `python src/app.py` **10 minutes avant** (le chargement d'AraBERT prend un peu de temps),
+  puis ouvrir http://127.0.0.1:7860.
 - Zoom du navigateur à 125 % pour que la salle puisse lire.
-- Pendant la présentation, basculer sur cet onglet à la diapositive 15, puis revenir aux diapositives.
+- Garder des captures d'écran de chaque onglet en secours.
+
+## La plateforme : 4 onglets
+
+| Onglet | Exigence de l'énoncé |
+|---|---|
+| 1 · Modération | Interface qui prédit une catégorie pour un message ; prédictions non définitives |
+| 2 · Évaluation | Métriques adaptées et comparaison des deux approches (TF-IDF contre AraBERT) |
+| 3 · Erreurs et biais | Faux positifs, faux négatifs et biais potentiels |
+| 4 · À propos et éthique | Données, pipeline, implications éthiques de la modération automatique |
 
 ## Scénario
 
-### 1. Un tweet normal, puis un tweet haineux (1 min)
-Onglet **Analyser** → liste « Ou charger un vrai tweet du jeu de validation » → **Tweet normal** →
-« Charger un exemple aléatoire » → **Analyser**. Lire à voix haute l'étiquette humaine affichée.
-Refaire avec **Tweet de haine**.
+### 1. Modération : un cas simple (1 min)
+Onglet **1 · Modération** → cliquer l'exemple **Normal**, puis l'exemple **Discours de haine**.
+Chaque clic analyse directement le message avec **les deux modèles côte à côte** :
+- à gauche, **AraBERT** (modèle principal) ;
+- à droite, **TF-IDF** (baseline, pour comparaison).
 
-À dire : « Le modèle donne une probabilité pour chaque tâche, pas un jugement définitif. »
+À dire : « Le modèle donne des probabilités, pas un jugement. L'étiquette humaine est affichée pour comparer. »
 
 ### 2. Pourquoi ce verdict ? (30 s)
-Montrer le bloc « Pourquoi ce verdict ? » : les mots en rouge poussent vers « oui », en bleu vers « non ».
-Choisir « Discours de haine » dans « Expliquer la décision pour » et relancer.
+Montrer « Quels mots ont pesé ? » : rouge = pousse vers « oui », bleu = vers « non ».
+On retire chaque mot et on mesure l'effet sur la probabilité.
 
-### 3. Le seuil (30 s)
-Sur le même tweet, baisser le seuil à 0,3 puis le monter à 0,7.
+### 3. Un cas difficile (1 min)
+Cliquer **cas difficile : insulte implicite** (`ابتلشت بالقرد…`) ou **dégoût sans insulte**.
 
-À dire : « Plus bas, on détecte plus, mais avec plus de fausses alarmes. Ce choix appartient à l'humain. »
+À dire : « Le modèle s'appuie sur des indices de surface ; l'implicite et l'intention restent difficiles.
+C'est pour cela qu'un humain doit valider. »
 
-### 4. Le test de biais (1 min)
-Onglet **Test de biais** → garder la phrase neutre `رأيت {X} في السوق اليوم` → **Lancer le test**.
+### 4. Évaluation (30 s)
+Onglet **2 · Évaluation** : tableau des macro-F1. AraBERT gagne 7 à 9 points sur la baseline.
 
-À dire : « La phrase est neutre. Si le score change selon le groupe, le modèle réagit au mot et pas au sens.
-C'est le biais du mot البنات que nous avons mesuré : 10 fausses alarmes sur 17 tweets normaux. »
+### 5. Biais (1 min)
+Onglet **3 · Erreurs et biais** → **Lancer le test**. La phrase est neutre ; comparer le score de البنات
+avec les autres groupes, pour les deux modèles. Puis montrer le tableau du biais mesuré sur le jeu de
+validation (fausses alarmes sur les tweets normaux contenant « البنات »).
 
-### 5. Une erreur réelle (1 min)
-Onglet **Analyser**, coller l'un de ces tweets du jeu de validation :
+À dire : « Le modèle classique réagit au mot ; AraBERT, qui lit le contexte, réduit ce biais sans le supprimer. »
 
-| Tweet | Étiquette humaine | Erreur de la baseline |
-|---|---|---|
-| `ابتلشت بالقرد 🐒 😅 القرد عاد نفسه فرد من العائله ! 😬` | Offensant | classé normal : insulte implicite |
-| `داليا مبارك مادري ليش تقرفت😷` | Normal | classé offensant : dégoût sans insulte |
-| `وانا وين ماروح الاقي سيرة راعي الكليجا😭 حتي بالدوام البنات يتكلمون فيه خلااص😖😤🔪.` | Normal | à vérifier la veille : mot « البنات » |
-
-Ou choisir **Tweet avec le mot «البنات» (faiblesse connue)** dans la liste.
-
-À dire : « Nous montrons volontairement une erreur : le modèle s'appuie sur des indices de surface. C'est
-pour cela qu'un humain doit valider. »
+### 6. Conclusion (15 s)
+Onglet **4 · À propos et éthique** : « Le modèle propose, l'humain décide. »
 
 ## Si quelque chose ne marche pas
 
-- L'application ne démarre pas : vérifier qu'on est dans le dossier du projet (`python src/app.py`), puis
-  montrer les captures d'écran.
-- Un exemple donne un résultat différent de ce qui est prévu : le dire calmement et l'expliquer
-  (« le modèle est probabiliste ; c'est justement une limite que nous discutons »).
+- L'application ne démarre pas : vérifier qu'on est dans le dossier du projet, relancer `python src/app.py`.
+  Si Windows bloque une bibliothèque (« Application Control policy »), relancer la commande.
+- AraBERT ne se charge pas : la plateforme passe sur TF-IDF seul ; le dire et montrer l'onglet Évaluation.
+- Un résultat inattendu : l'expliquer calmement (« c'est justement une limite que nous discutons »).
